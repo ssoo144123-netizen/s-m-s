@@ -50,7 +50,11 @@ public final class SmsStore {
     static String tail(String n) {
         if (n == null) return null;
         String d = n.replaceAll("[^0-9]", "");
-        if (d.isEmpty()) return null;
+        if (d.isEmpty()) {
+            // فرستنده‌های با نام (مثل SNAPPFOOD) با همان نام، بدون تغییر حروف، شناخته می‌شوند
+            String name = n.trim().toLowerCase(java.util.Locale.ROOT);
+            return name.isEmpty() ? null : name;
+        }
         return d.length() > 9 ? d.substring(d.length() - 9) : d;
     }
 

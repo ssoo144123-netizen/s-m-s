@@ -64,7 +64,7 @@ public class SmsMainActivity extends Activity {
     // اطلاعات یک‌بار خوانده‌شده، تا هنگام تایپ و اسکرول دوباره از گوشی پرسیده نشود
     private JSONArray msgs = new JSONArray();
     private HashSet<String> blockedKeys = new HashSet<>();
-    private final HashMap<String, String> nameCache = new HashMap<>();
+    private final HashMap<String, String> contactNames = new HashMap<>();
     private boolean dataReady = false; // داده‌ها در حافظه‌اند؛ جابه‌جایی صفحه‌ها بدون خواندن دوباره
 
     // ------------------------------------------------------------------ تم
@@ -309,24 +309,29 @@ public class SmsMainActivity extends Activity {
     // ------------------------------------------------------------------ نام مخاطب (با حافظه‌ی موقت)
 
     private String contactLabel(String number) {
-        String name = nameCache.get(number);
-        if (name == null) {
-            name = "";
-            if (has(Manifest.permission.READ_CONTACTS)) {
-                Cursor cur = null;
-                try {
-                    cur = getContentResolver().query(
-                            Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number)),
-                            new String[]{ContactsContract.PhoneLookup.DISPLAY_NAME}, null, null, null);
-                    if (cur != null && cur.moveToFirst() && cur.getString(0) != null) name = cur.getString(0);
-                } catch (Exception ignored) {
-                } finally {
-                    if (cur != null) cur.close();
-                }
+        String name = contactNames.get(SmsStore.tail(number));
+        return (name == null || name.isEmpty()) ? number : name + "  " + number;
+    }
+
+    /** همه‌ی مخاطب‌ها یک‌بار خوانده می‌شوند و بر اساس آخرین ۹ رقم شماره ذخیره می‌شوند */
+    private void loadContactNames() {
+        contactNames.clear();
+        if (!has(Manifest.permission.READ_CONTACTS)) return;
+        Cursor cur = null;
+        try {
+            cur = getContentResolver().query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                    new String[]{ContactsContract.CommonDataKinds.Phone.NUMBER,
+                            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME},
+                    null, null, null);
+            while (cur != null && cur.moveToNext()) {
+                String key = SmsStore.tail(cur.getString(0));
+                String name = cur.getString(1);
+                if (key != null && name != null && !contactNames.containsKey(key)) contactNames.put(key, name);
             }
-            nameCache.put(number, name);
+        } catch (Exception ignored) {
+        } finally {
+            if (cur != null) cur.close();
         }
-        return name.isEmpty() ? number : name + "  " + number;
     }
 
     // ------------------------------------------------------------------ فهرست
@@ -349,12 +354,14 @@ public class SmsMainActivity extends Activity {
         new Thread(new Runnable() {
             @Override
             public void run() {
-                loadSnapshot();
-                for (int i = 0; i < msgs.length(); i++) {
-                    JSONObject o = msgs.optJSONObject(i);
-                    if (o != null) contactLabel(o.optString("s"));
+                try {
+                    loadContactNames();
+                    loadSnapshot();
+                    dataReady = true;
+                } catch (Throwable e) {
+                    // حتی اگر خواندن خطا داد، صفحه از حالت «در حال بارگذاری» بیرون می‌آید
+                    dataReady = true;
                 }
-                dataReady = true;
                 runOnUiThread(ui);
             }
         }).start();
