@@ -5,6 +5,8 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.role.RoleManager;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -294,7 +296,7 @@ public class MainActivity extends Activity {
         lv.setDividerHeight(dp(6));
         lv.setDivider(null);
         lv.setBackgroundColor(BG);
-        final ConvAdapter adapter = new ConvAdapter(convs);
+        final ConvAdapter adapter = new ConvAdapter(convs, all);
         adapter.filter(listQuery);
         lv.setAdapter(adapter);
         lv.setOnItemClickListener(new AdapterView.OnItemClickListener() {
@@ -317,22 +319,29 @@ public class MainActivity extends Activity {
         content.addView(box);
     }
 
-    /** فهرست گفتگوها با فیلتر جستجو */
     private class ConvAdapter extends BaseAdapter {
         private final List<SmsRepo.Conv> base;
+        private final List<SmsRepo.Msg> messages;
         private final List<SmsRepo.Conv> shown = new ArrayList<>();
 
-        ConvAdapter(List<SmsRepo.Conv> list) {
+        ConvAdapter(List<SmsRepo.Conv> list, List<SmsRepo.Msg> msgs) {
             base = list;
+            messages = msgs;
             shown.addAll(list);
         }
 
         void filter(String q) {
             String s = q == null ? "" : q.trim().toLowerCase(Locale.getDefault());
+            HashSet<String> bodyHits = new HashSet<>();
+            if (!s.isEmpty()) {
+                for (SmsRepo.Msg m : messages) {
+                    if (m.body.toLowerCase(Locale.getDefault()).contains(s)) bodyHits.add(SmsRepo.key(m.address));
+                }
+            }
             shown.clear();
             for (SmsRepo.Conv c : base) {
-                if (s.isEmpty() || labelOf(c.key, c.address).toLowerCase(Locale.getDefault()).contains(s)
-                        || c.lastBody.toLowerCase(Locale.getDefault()).contains(s)
+                if (s.isEmpty() || bodyHits.contains(c.key)
+                        || labelOf(c.key, c.address).toLowerCase(Locale.getDefault()).contains(s)
                         || c.key.contains(s)) {
                     shown.add(c);
                 }
@@ -437,23 +446,35 @@ public class MainActivity extends Activity {
         }), wrap());
         box.addView(actions, margin(6));
 
+        // جستجو در متن پیام‌های همین گفتگو
+        final EditText search = field("جستجو در این گفتگو", InputType.TYPE_CLASS_TEXT, false);
+        box.addView(search, margin(6));
+
         final List<SmsRepo.Msg> msgs = SmsRepo.thread(all, key);
+        final MsgAdapter adapter = new MsgAdapter(msgs);
         final ListView lv = new ListView(this);
         lv.setDivider(null);
         lv.setDividerHeight(dp(6));
         lv.setBackgroundColor(BG);
-        lv.setAdapter(new MsgAdapter(msgs));
+        lv.setAdapter(adapter);
         lv.setStackFromBottom(true);
         lv.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
             @Override
             public boolean onItemLongClick(AdapterView<?> p, View v, int pos, long id) {
-                confirmDeleteMessage(msgs.get(pos), key, addr);
+                showMessageOptions(adapter.getItem(pos), key, addr);
                 return true;
+            }
+        });
+        search.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence a, int b, int c, int d) { }
+            @Override public void onTextChanged(CharSequence a, int b, int c, int d) { }
+            @Override
+            public void afterTextChanged(android.text.Editable e) {
+                adapter.filter(e.toString());
             }
         });
         box.addView(lv, new LinearLayout.LayoutParams(MATCH, 0, 1f));
 
-        // نوار پاسخ سریع
         LinearLayout reply = hrow();
         final EditText input = field("پاسخ…", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, true);
         reply.addView(input, weight());
@@ -470,29 +491,34 @@ public class MainActivity extends Activity {
         content.addView(box);
     }
 
-    /** نمایش پیام‌ها؛ با نگه‌داشتن هر پیام حذف آن ممکن است */
     private class MsgAdapter extends BaseAdapter {
-        private final List<SmsRepo.Msg> items;
+        private final List<SmsRepo.Msg> all;
+        private final List<SmsRepo.Msg> shown = new ArrayList<>();
 
         MsgAdapter(List<SmsRepo.Msg> list) {
-            items = list;
+            all = list;
+            shown.addAll(list);
         }
 
-        @Override public int getCount() { return items.size(); }
-        @Override public SmsRepo.Msg getItem(int p) { return items.get(p); }
-        @Override public long getItemId(int p) { return items.get(p).id; }
+        void filter(String q) {
+            String s = q == null ? "" : q.trim().toLowerCase(Locale.getDefault());
+            shown.clear();
+            for (SmsRepo.Msg m : all) {
+                if (s.isEmpty() || m.body.toLowerCase(Locale.getDefault()).contains(s)) shown.add(m);
+            }
+            notifyDataSetChanged();
+        }
+
+        @Override public int getCount() { return shown.size(); }
+        @Override public SmsRepo.Msg getItem(int p) { return shown.get(p); }
+        @Override public long getItemId(int p) { return shown.get(p).id; }
 
         @Override
         public View getView(int p, View convertView, ViewGroup parent) {
-            SmsRepo.Msg m = items.get(p);
+            SmsRepo.Msg m = shown.get(p);
             LinearLayout row = vbox();
             row.setPadding(dp(10), dp(6), dp(10), dp(6));
             row.setBackground(round(m.sent ? PRI : SURF));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.gravity = m.sent ? Gravity.END : Gravity.START;
-            row.setLayoutParams(new ListView.LayoutParams(ListView.LayoutParams.MATCH_PARENT,
-                    ListView.LayoutParams.WRAP_CONTENT));
             TextView body = text(m.body, 15, m.sent ? BG : TXT);
             body.setTextIsSelectable(true);
             body.setLinkTextColor(PRI);
@@ -504,26 +530,83 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void confirmDeleteMessage(final SmsRepo.Msg m, final String key, final String addr) {
-        new AlertDialog.Builder(this).setTitle("حذف این پیام؟")
-                .setPositiveButton("حذف", new DialogInterface.OnClickListener() {
+    /** گزینه‌های هر پیام: کپی، ارسال مجدد (برای پیام ارسالی) و حذف */
+    private void showMessageOptions(final SmsRepo.Msg m, final String key, final String addr) {
+        final List<String> items = new ArrayList<>();
+        items.add("📋 کپی متن");
+        if (m.sent) items.add("↪ ارسال مجدد");
+        items.add("🗑 حذف این پیام");
+        new AlertDialog.Builder(this).setTitle("پیام")
+                .setItems(items.toArray(new String[0]), new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface d, int w) {
-                        int n = SmsRepo.deleteMessage(MainActivity.this, m.id);
-                        reportDelete(n);
-                        showThread(key, addr);
+                        String what = items.get(w);
+                        if (what.startsWith("📋")) {
+                            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("sms", m.body));
+                            Toast.makeText(MainActivity.this, "متن کپی شد", Toast.LENGTH_SHORT).show();
+                        } else if (what.startsWith("↪")) {
+                            sendSms(m.address, m.body, key);
+                        } else {
+                            deleteMessagesNow(java.util.Collections.singletonList(m.id), key, addr);
+                        }
                     }
                 }).setNegativeButton("انصراف", null).show();
     }
+
+    /** حذف فوری از صفحه و سپس حذف از پایگاه‌داده در پس‌زمینه */
+    private void deleteMessagesNow(final List<Long> ids, final String key, final String addr) {
+        final HashSet<Long> gone = new HashSet<>(ids);
+        List<SmsRepo.Msg> keep = new ArrayList<>();
+        for (SmsRepo.Msg m : all) if (!gone.contains(m.id)) keep.add(m);
+        all = keep;
+        if (key != null) buildThread(key);
+        else buildList();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final int n = SmsRepo.deleteIds(MainActivity.this, ids);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        reportDelete(n);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    /** حذف کل یک گفتگو: فوری از صفحه، و در پس‌زمینه از گوشی */
+    private void deleteConversationNow(final String key) {
+        final List<Long> ids = new ArrayList<>();
+        List<SmsRepo.Msg> keep = new ArrayList<>();
+        for (SmsRepo.Msg m : all) {
+            if (key.equals(SmsRepo.key(m.address))) ids.add(m.id);
+            else keep.add(m);
+        }
+        all = keep;
+        buildList();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final int n = SmsRepo.deleteIds(MainActivity.this, ids);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        reportDelete(n);
+                    }
+                });
+            }
+        }).start();
+    }
+
 
     private void confirmDeleteConversation(final String key, final String addr) {
         new AlertDialog.Builder(this).setTitle("حذف کل گفتگو؟")
                 .setPositiveButton("حذف", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface d, int w) {
-                        int n = SmsRepo.deleteConversation(MainActivity.this, key);
-                        reportDelete(n);
-                        showList();
+                        deleteConversationNow(key);
                     }
                 }).setNegativeButton("انصراف", null).show();
     }
@@ -557,6 +640,44 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** شماره‌های گیرنده از متن (جدا شده با , یا ; یا فاصله یا خط جدید) */
+    private List<String> parseRecipients(String raw) {
+        List<String> out = new ArrayList<>();
+        if (raw == null) return out;
+        for (String part : raw.split("[,;\\s]+")) {
+            String n = part.trim();
+            if (n.replaceAll("[^0-9]", "").length() >= 3 && !out.contains(n)) out.add(n);
+        }
+        return out;
+    }
+
+    private void appendRecipient(EditText field, String number) {
+        String cur = field.getText().toString().trim();
+        field.setText(cur.isEmpty() ? number : cur + ", " + number);
+        field.setSelection(field.getText().length());
+    }
+
+    /** ارسال یک متن به چند گیرنده؛ هر پیام جداگانه ثبت می‌شود */
+    private void sendToMany(final List<String> recipients, final String body) {
+        int ok = 0;
+        int failed = 0;
+        SmsManager sms = SmsManager.getDefault();
+        for (String to : recipients) {
+            try {
+                sms.sendMultipartTextMessage(to, null, sms.divideMessage(body), null, null);
+                SmsRepo.insert(this, to, body, System.currentTimeMillis(), true);
+                ok++;
+            } catch (SecurityException e) {
+                failed++;
+            } catch (Exception e) {
+                failed++;
+            }
+        }
+        String msg = "ارسال به " + ok + " شماره" + (failed > 0 ? " (ناموفق: " + failed + ")" : "");
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+        showList();
+    }
+
     private void callNumber(String number) {
         Uri u = Uri.parse("tel:" + Uri.encode(number));
         Intent i = has(Manifest.permission.CALL_PHONE) ? new Intent(Intent.ACTION_CALL, u)
@@ -587,7 +708,8 @@ public class MainActivity extends Activity {
         head.addView(text("پیامک جدید", 18, PRI), weight());
         box.addView(head);
 
-        final EditText toField = field("شماره گیرنده", InputType.TYPE_CLASS_PHONE, false);
+        final EditText toField = field("گیرنده(ها): با , جدا کنید", InputType.TYPE_CLASS_PHONE, true);
+        toField.setMinLines(1);
         toField.setText(composeTo);
         box.addView(toField, margin(10));
         box.addView(pill("👤 انتخاب از مخاطبین", SURF, TXT, new View.OnClickListener() {
@@ -611,13 +733,13 @@ public class MainActivity extends Activity {
         box.addView(pill("ارسال", PRI, BG, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                String to2 = toField.getText().toString().trim();
                 String text = bodyField.getText().toString().trim();
-                if (to2.isEmpty() || text.isEmpty()) {
-                    Toast.makeText(MainActivity.this, "شماره و متن را وارد کنید", Toast.LENGTH_SHORT).show();
+                List<String> recipients = parseRecipients(toField.getText().toString());
+                if (recipients.isEmpty() || text.isEmpty()) {
+                    Toast.makeText(MainActivity.this, "گیرنده و متن را وارد کنید", Toast.LENGTH_SHORT).show();
                     return;
                 }
-                sendSms(to2, text, null);
+                sendToMany(recipients, text);
             }
         }), margin(10));
         ScrollView sv = new ScrollView(this);
@@ -664,7 +786,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (numbers.size() == 1) {
-            pickTarget.setText(numbers.get(0));
+            appendRecipient(pickTarget, numbers.get(0));
             return;
         }
         final EditText target = pickTarget;
@@ -673,7 +795,7 @@ public class MainActivity extends Activity {
                 .setItems(items, new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface d, int w) {
-                        target.setText(items[w]);
+                        appendRecipient(target, items[w]);
                     }
                 }).setNegativeButton("انصراف", null).show();
     }

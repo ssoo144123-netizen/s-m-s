@@ -196,24 +196,27 @@ public final class SmsRepo {
         }
     }
 
-    /** حذف یک پیام با شناسه؛ تعداد حذف‌شده */
-    public static int deleteMessage(Context c, long id) {
-        try {
-            return c.getContentResolver().delete(Telephony.Sms.CONTENT_URI, "_id = ?",
-                    new String[]{String.valueOf(id)});
-        } catch (Exception e) {
-            return 0;
-        }
-    }
-
-    /** حذف همه‌ی پیام‌های یک گفتگو؛ تعداد حذف‌شده */
-    public static int deleteConversation(Context c, String k) {
+    /** حذف مجموعه‌ای از پیام‌ها با شناسه (به‌صورت گروهی و سریع)؛ تعداد حذف‌شده */
+    public static int deleteIds(Context c, List<Long> ids) {
         int removed = 0;
-        for (Msg m : recent(c)) {
-            if (k.equals(key(m.address))) removed += deleteMessage(c, m.id);
+        for (int i = 0; i < ids.size(); i += 150) {
+            List<Long> part = ids.subList(i, Math.min(ids.size(), i + 150));
+            StringBuilder sel = new StringBuilder("_id IN (");
+            String[] args = new String[part.size()];
+            for (int k = 0; k < part.size(); k++) {
+                sel.append(k == 0 ? "?" : ",?");
+                args[k] = String.valueOf(part.get(k));
+            }
+            sel.append(")");
+            try {
+                removed += c.getContentResolver().delete(Telephony.Sms.CONTENT_URI, sel.toString(), args);
+            } catch (Exception ignored) {
+            }
         }
         return removed;
     }
+
+
 
     /** ثبت یک پیام در پایگاه‌داده (ارسال یا دریافت) */
     public static void insert(Context c, String address, String body, long date, boolean sent) {
