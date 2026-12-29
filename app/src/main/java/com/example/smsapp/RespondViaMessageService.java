@@ -4,7 +4,7 @@ import android.app.Service;
 import android.content.Intent;
 import android.os.IBinder;
 
-/** پاسخ سریع به تماس با پیامک؛ فعلاً فقط برای پذیرفته شدن به‌عنوان پیامک‌رسان پیش‌فرض لازم است. */
+/** پاسخ سریع به تماس با پیامک؛ فعلاً فقط برای پیش‌فرض شدن لازم است. */
 public class RespondViaMessageService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {

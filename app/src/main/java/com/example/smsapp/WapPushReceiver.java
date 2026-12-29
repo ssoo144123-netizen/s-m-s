@@ -4,7 +4,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 
-/** پیام‌های MMS: فعلاً پشتیبانی نمی‌شود؛ این گیرنده فقط برای پذیرفته شدن به‌عنوان پیامک‌رسان پیش‌فرض لازم است. */
+/** MMS پشتیبانی نمی‌شود؛ این گیرنده فقط برای پیش‌فرض شدن لازم است. */
 public class WapPushReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context ctx, Intent intent) {

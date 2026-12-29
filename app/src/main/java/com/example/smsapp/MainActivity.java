@@ -1,0 +1,806 @@
+package com.example.smsapp;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.role.RoleManager;
+import android.content.ActivityNotFoundException;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.ContactsContract;
+import android.provider.Telephony;
+import android.telephony.SmsManager;
+import android.text.InputType;
+import android.text.method.LinkMovementMethod;
+import android.text.util.Linkify;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.BaseAdapter;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * برنامه‌ی پیامک: فهرست گفتگوها، گفتگو با پاسخ سریع، نوشتن، مسدودها، تماس و تم.
+ * همه‌ی خواندن‌ها در پس‌زمینه انجام می‌شود و صفحه هیچ‌وقت گیر نمی‌کند.
+ */
+public class MainActivity extends Activity {
+
+    // ---------------------------------------------------------------- تم
+    private static final String[] THEME_NAMES = {"نئون", "تاریک", "روشن", "سبز"};
+    private static final int[][] THEMES = {
+            {0xFF0A0420, 0xFF1E1A33, 0xFF00F0FF, 0xFFEFFBFF, 0xFF9E9AB5, 0xFFFF2BD6},
+            {0xFF121212, 0xFF1E1E1E, 0xFF8AB4F8, 0xFFEEEEEE, 0xFF9AA0A6, 0xFFF28B82},
+            {0xFFF5F5F5, 0xFFFFFFFF, 0xFF1A73E8, 0xFF202124, 0xFF5F6368, 0xFFD93025},
+            {0xFF0D1F16, 0xFF1B3324, 0xFF39FF14, 0xFFE8FFE8, 0xFF8FBF9F, 0xFFFFE600}
+    };
+    private int BG, SURF, PRI, TXT, TXT2, ACC;
+
+    // ---------------------------------------------------------------- حالت صفحه
+    private static final int M_LIST = 0, M_THREAD = 1, M_COMPOSE = 2, M_BLOCKED = 3;
+    private static final int REQ_PERMS = 81, REQ_PICK = 85, REQ_ROLE = 83;
+
+    private FrameLayout content;
+    private int mode = M_LIST;
+    private String threadKey;          // گفتگوی باز
+    private String threadAddress;      // نشانی نمایشی گفتگو
+    private String composeTo = "";
+    private String composeBody = "";
+    private EditText pickTarget;
+
+    // داده‌های خوانده‌شده (یک‌بار؛ با تغییر دوباره خوانده می‌شود)
+    private List<SmsRepo.Msg> all = new ArrayList<>();
+    private HashSet<String> blocked = new HashSet<>();
+    private HashMap<String, String> names = new HashMap<>();
+    private String listQuery = "";
+
+    // ---------------------------------------------------------------- چرخه‌ی برنامه
+
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        loadTheme();
+        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(BG));
+        getWindow().setStatusBarColor(BG);
+        getWindow().setNavigationBarColor(BG);
+        content = new FrameLayout(this);
+        content.setBackgroundColor(BG);
+        setContentView(content);
+        requestNeededPermissions();
+        if (!handleIntent(getIntent())) showList();
+    }
+
+    @Override
+    protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        setIntent(i);
+        if (!handleIntent(i)) refresh();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refresh();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (mode == M_LIST) {
+            super.onBackPressed();
+        } else {
+            showList();
+        }
+    }
+
+    private void refresh() {
+        if (mode == M_THREAD && threadKey != null) showThread(threadKey, threadAddress);
+        else if (mode == M_BLOCKED) showBlocked();
+        else if (mode == M_COMPOSE) showCompose(composeTo, composeBody);
+        else showList();
+    }
+
+    private boolean handleIntent(Intent i) {
+        if (i == null) return false;
+        if (i.hasExtra("open_key")) {
+            String k = i.getStringExtra("open_key");
+            if (k != null) {
+                showThread(k, null);
+                return true;
+            }
+        }
+        if (i.hasExtra("compose_to") || i.hasExtra("compose_body")) {
+            showCompose(i.getStringExtra("compose_to") == null ? "" : i.getStringExtra("compose_to"),
+                    i.getStringExtra("compose_body") == null ? "" : i.getStringExtra("compose_body"));
+            return true;
+        }
+        return false;
+    }
+
+    // ---------------------------------------------------------------- تم
+
+    private void loadTheme() {
+        int idx = getSharedPreferences("sms_theme", MODE_PRIVATE).getInt("theme", 0);
+        if (idx < 0 || idx >= THEMES.length) idx = 0;
+        int[] c = THEMES[idx];
+        BG = c[0];
+        SURF = c[1];
+        PRI = c[2];
+        TXT = c[3];
+        TXT2 = c[4];
+        ACC = c[5];
+    }
+
+    private void chooseTheme() {
+        new AlertDialog.Builder(this).setTitle("تم برنامه")
+                .setItems(THEME_NAMES, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        getSharedPreferences("sms_theme", MODE_PRIVATE).edit().putInt("theme", which).apply();
+                        recreate();
+                    }
+                }).setNegativeButton("انصراف", null).show();
+    }
+
+    // ---------------------------------------------------------------- مجوز و پیش‌فرض
+
+    private boolean has(String p) {
+        return checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void requestNeededPermissions() {
+        String[] all = {Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS,
+                Manifest.permission.SEND_SMS, "android.permission.WRITE_SMS",
+                Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE};
+        List<String> missing = new ArrayList<>();
+        for (String p : all) if (!has(p)) missing.add(p);
+        if (!missing.isEmpty()) requestPermissions(missing.toArray(new String[0]), REQ_PERMS);
+    }
+
+    private void requestDefault() {
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                RoleManager rm = (RoleManager) getSystemService(ROLE_SERVICE);
+                if (rm != null && !rm.isRoleHeld(RoleManager.ROLE_SMS)) {
+                    startActivityForResult(rm.createRequestRoleIntent(RoleManager.ROLE_SMS), REQ_ROLE);
+                }
+            } else {
+                Intent i = new Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT);
+                i.putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME, getPackageName());
+                startActivity(i);
+            }
+        } catch (Exception e) {
+            Toast.makeText(this, "تغییر پیش‌فرض ممکن نشد", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int rc, String[] perms, int[] results) {
+        super.onRequestPermissionsResult(rc, perms, results);
+        refresh();
+    }
+
+    // ---------------------------------------------------------------- خواندن داده (پس‌زمینه)
+
+    private void showLoading() {
+        content.removeAllViews();
+        TextView t = text("در حال بارگذاری…", 15, TXT2);
+        t.setGravity(Gravity.CENTER);
+        content.addView(t, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    /** داده‌ها را در پس‌زمینه می‌خواند و سپس روی رشته‌ی اصلی `after` را اجرا می‌کند */
+    private void loadThen(final Runnable after) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    all = SmsRepo.recent(MainActivity.this);
+                    blocked = SmsRepo.blockedKeys(MainActivity.this);
+                    names = SmsRepo.contactNames(MainActivity.this);
+                } catch (Throwable e) {
+                    // با خطا هم صفحه باز می‌شود
+                }
+                runOnUiThread(after);
+            }
+        }).start();
+    }
+
+    private String labelOf(String key, String address) {
+        String name = names.get(key);
+        String addr = address == null ? key : address;
+        return (name == null || name.isEmpty()) ? addr : name;
+    }
+
+    // ---------------------------------------------------------------- فهرست گفتگوها
+
+    private void showList() {
+        mode = M_LIST;
+        threadKey = null;
+        showLoading();
+        loadThen(new Runnable() {
+            @Override
+            public void run() {
+                buildList();
+            }
+        });
+    }
+
+    private void buildList() {
+        content.removeAllViews();
+        LinearLayout box = vbox();
+        box.setPadding(dp(12), dp(10), dp(12), dp(8));
+
+        LinearLayout head = hrow();
+        head.addView(text("پیامک‌ها", 20, PRI), weight());
+        head.addView(pill("🎨", SURF, TXT, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                chooseTheme();
+            }
+        }), wrap());
+        box.addView(head);
+
+        if (!SmsRepo.isDefault(this)) {
+            box.addView(text("برای حذف و مسدود کردن واقعی، این برنامه باید پیامک‌رسان پیش‌فرض باشد.", 13, ACC), margin(6));
+            box.addView(pill("تنظیم به‌عنوان پیامک‌رسان پیش‌فرض", SURF, TXT, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    requestDefault();
+                }
+            }), margin(4));
+        }
+
+        LinearLayout actions = hrow();
+        actions.addView(pill("✏ نوشتن", PRI, BG, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showCompose("", "");
+            }
+        }), wrap());
+        actions.addView(pill("🚫 مسدودها (" + blocked.size() + ")", SURF, TXT, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showBlocked();
+            }
+        }), wrap());
+        box.addView(actions, margin(6));
+
+        final EditText search = field("جستجو: نام، شماره یا متن", InputType.TYPE_CLASS_TEXT, false);
+        search.setText(listQuery);
+        box.addView(search, margin(6));
+
+        final List<SmsRepo.Conv> convs = SmsRepo.conversations(this, all, blocked);
+        final ListView lv = new ListView(this);
+        lv.setDividerHeight(dp(6));
+        lv.setDivider(null);
+        lv.setBackgroundColor(BG);
+        final ConvAdapter adapter = new ConvAdapter(convs);
+        adapter.filter(listQuery);
+        lv.setAdapter(adapter);
+        lv.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            @Override
+            public void onItemClick(AdapterView<?> p, View v, int pos, long id) {
+                SmsRepo.Conv c = adapter.getItem(pos);
+                showThread(c.key, c.address);
+            }
+        });
+        search.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence a, int b, int c, int d) { }
+            @Override public void onTextChanged(CharSequence a, int b, int c, int d) { }
+            @Override
+            public void afterTextChanged(android.text.Editable e) {
+                listQuery = e.toString();
+                adapter.filter(listQuery);
+            }
+        });
+        box.addView(lv, new LinearLayout.LayoutParams(MATCH, 0, 1f));
+        content.addView(box);
+    }
+
+    /** فهرست گفتگوها با فیلتر جستجو */
+    private class ConvAdapter extends BaseAdapter {
+        private final List<SmsRepo.Conv> base;
+        private final List<SmsRepo.Conv> shown = new ArrayList<>();
+
+        ConvAdapter(List<SmsRepo.Conv> list) {
+            base = list;
+            shown.addAll(list);
+        }
+
+        void filter(String q) {
+            String s = q == null ? "" : q.trim().toLowerCase(Locale.getDefault());
+            shown.clear();
+            for (SmsRepo.Conv c : base) {
+                if (s.isEmpty() || labelOf(c.key, c.address).toLowerCase(Locale.getDefault()).contains(s)
+                        || c.lastBody.toLowerCase(Locale.getDefault()).contains(s)
+                        || c.key.contains(s)) {
+                    shown.add(c);
+                }
+            }
+            notifyDataSetChanged();
+        }
+
+        @Override public int getCount() { return shown.size(); }
+        @Override public SmsRepo.Conv getItem(int p) { return shown.get(p); }
+        @Override public long getItemId(int p) { return p; }
+
+        @Override
+        public View getView(int p, View convertView, ViewGroup parent) {
+            SmsRepo.Conv c = shown.get(p);
+            LinearLayout row = vbox();
+            row.setPadding(dp(12), dp(10), dp(12), dp(10));
+            row.setBackground(round(SURF));
+            LinearLayout top = hrow();
+            top.addView(text(labelOf(c.key, c.address), 15, c.unread > 0 ? PRI : TXT), weight());
+            top.addView(text(JalaliUtil.dateTime(c.lastDate), 11, TXT2), wrap());
+            row.addView(top);
+            TextView prev = text(c.lastBody, 13, TXT2);
+            prev.setMaxLines(1);
+            row.addView(prev);
+            if (c.unread > 0) {
+                row.addView(text("● " + c.unread + " پیام خوانده‌نشده", 11, ACC), margin(2));
+            }
+            return row;
+        }
+    }
+
+    // ---------------------------------------------------------------- گفتگو
+
+    private void showThread(final String key, final String address) {
+        mode = M_THREAD;
+        threadKey = key;
+        threadAddress = address;
+        showLoading();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                SmsRepo.markRead(MainActivity.this, key);
+                loadThen(new Runnable() {
+                    @Override
+                    public void run() {
+                        buildThread(key);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void buildThread(final String key) {
+        content.removeAllViews();
+        String shownAddr = threadAddress == null ? key : threadAddress;
+        for (SmsRepo.Msg m : all) {
+            if (key.equals(SmsRepo.key(m.address))) {
+                shownAddr = m.address;
+                break;
+            }
+        }
+        final String addr = shownAddr;
+        final boolean isBlocked = blocked.contains(key);
+
+        LinearLayout box = vbox();
+        box.setPadding(dp(12), dp(10), dp(12), dp(8));
+
+        LinearLayout head = hrow();
+        head.addView(pill("←", SURF, TXT, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showList();
+            }
+        }), wrap());
+        LinearLayout titles = vbox();
+        titles.addView(text(labelOf(key, addr), 17, PRI));
+        if (!labelOf(key, addr).equals(addr)) titles.addView(text(addr, 12, TXT2));
+        head.addView(titles, weight());
+        box.addView(head);
+
+        LinearLayout actions = hrow();
+        actions.addView(pill("📞", PRI, BG, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                callNumber(addr);
+            }
+        }), wrap());
+        actions.addView(pill(isBlocked ? "رفع مسدودی" : "🚫 مسدود", SURF, TXT, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                SmsRepo.setBlocked(MainActivity.this, addr, !isBlocked);
+                Toast.makeText(MainActivity.this, isBlocked ? "مسدودی برداشته شد" : "فرستنده مسدود شد",
+                        Toast.LENGTH_SHORT).show();
+                showThread(key, addr);
+            }
+        }), wrap());
+        actions.addView(pill("🗑 گفتگو", SURF, ACC, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                confirmDeleteConversation(key, addr);
+            }
+        }), wrap());
+        box.addView(actions, margin(6));
+
+        final List<SmsRepo.Msg> msgs = SmsRepo.thread(all, key);
+        final ListView lv = new ListView(this);
+        lv.setDivider(null);
+        lv.setDividerHeight(dp(6));
+        lv.setBackgroundColor(BG);
+        lv.setAdapter(new MsgAdapter(msgs));
+        lv.setStackFromBottom(true);
+        lv.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
+            @Override
+            public boolean onItemLongClick(AdapterView<?> p, View v, int pos, long id) {
+                confirmDeleteMessage(msgs.get(pos), key, addr);
+                return true;
+            }
+        });
+        box.addView(lv, new LinearLayout.LayoutParams(MATCH, 0, 1f));
+
+        // نوار پاسخ سریع
+        LinearLayout reply = hrow();
+        final EditText input = field("پاسخ…", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, true);
+        reply.addView(input, weight());
+        reply.addView(pill("ارسال", PRI, BG, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String text = input.getText().toString().trim();
+                if (text.isEmpty()) return;
+                sendSms(addr, text, key);
+            }
+        }), wrap());
+        box.addView(reply, margin(6));
+
+        content.addView(box);
+    }
+
+    /** نمایش پیام‌ها؛ با نگه‌داشتن هر پیام حذف آن ممکن است */
+    private class MsgAdapter extends BaseAdapter {
+        private final List<SmsRepo.Msg> items;
+
+        MsgAdapter(List<SmsRepo.Msg> list) {
+            items = list;
+        }
+
+        @Override public int getCount() { return items.size(); }
+        @Override public SmsRepo.Msg getItem(int p) { return items.get(p); }
+        @Override public long getItemId(int p) { return items.get(p).id; }
+
+        @Override
+        public View getView(int p, View convertView, ViewGroup parent) {
+            SmsRepo.Msg m = items.get(p);
+            LinearLayout row = vbox();
+            row.setPadding(dp(10), dp(6), dp(10), dp(6));
+            row.setBackground(round(m.sent ? PRI : SURF));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.gravity = m.sent ? Gravity.END : Gravity.START;
+            row.setLayoutParams(new ListView.LayoutParams(ListView.LayoutParams.MATCH_PARENT,
+                    ListView.LayoutParams.WRAP_CONTENT));
+            TextView body = text(m.body, 15, m.sent ? BG : TXT);
+            body.setTextIsSelectable(true);
+            body.setLinkTextColor(PRI);
+            Linkify.addLinks(body, Linkify.WEB_URLS | Linkify.PHONE_NUMBERS | Linkify.EMAIL_ADDRESSES);
+            body.setMovementMethod(LinkMovementMethod.getInstance());
+            row.addView(body);
+            row.addView(text(JalaliUtil.dateTime(m.date), 10, m.sent ? BG : TXT2));
+            return row;
+        }
+    }
+
+    private void confirmDeleteMessage(final SmsRepo.Msg m, final String key, final String addr) {
+        new AlertDialog.Builder(this).setTitle("حذف این پیام؟")
+                .setPositiveButton("حذف", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        int n = SmsRepo.deleteMessage(MainActivity.this, m.id);
+                        reportDelete(n);
+                        showThread(key, addr);
+                    }
+                }).setNegativeButton("انصراف", null).show();
+    }
+
+    private void confirmDeleteConversation(final String key, final String addr) {
+        new AlertDialog.Builder(this).setTitle("حذف کل گفتگو؟")
+                .setPositiveButton("حذف", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        int n = SmsRepo.deleteConversation(MainActivity.this, key);
+                        reportDelete(n);
+                        showList();
+                    }
+                }).setNegativeButton("انصراف", null).show();
+    }
+
+    private void reportDelete(int n) {
+        if (n > 0) {
+            Toast.makeText(this, "حذف شد (" + n + " پیام)", Toast.LENGTH_SHORT).show();
+        } else if (!SmsRepo.isDefault(this)) {
+            Toast.makeText(this, "حذف انجام نشد: اول این برنامه را پیامک‌رسان پیش‌فرض کنید", Toast.LENGTH_LONG).show();
+            requestDefault();
+        } else {
+            Toast.makeText(this, "حذف انجام نشد؛ اجازه‌ی نوشتن پیامک را بدهید", Toast.LENGTH_LONG).show();
+            requestPermissions(new String[]{"android.permission.WRITE_SMS"}, REQ_PERMS);
+        }
+    }
+
+    // ---------------------------------------------------------------- ارسال و تماس
+
+    private void sendSms(final String to, final String body, final String key) {
+        try {
+            SmsManager sms = SmsManager.getDefault();
+            sms.sendMultipartTextMessage(to, null, sms.divideMessage(body), null, null);
+            SmsRepo.insert(this, to, body, System.currentTimeMillis(), true);
+            Toast.makeText(this, "ارسال شد", Toast.LENGTH_SHORT).show();
+            if (key != null) showThread(key, to);
+            else showList();
+        } catch (SecurityException e) {
+            Toast.makeText(this, "اجازه‌ی ارسال پیامک داده نشده است", Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "ارسال انجام نشد: " + e.getClass().getSimpleName(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void callNumber(String number) {
+        Uri u = Uri.parse("tel:" + Uri.encode(number));
+        Intent i = has(Manifest.permission.CALL_PHONE) ? new Intent(Intent.ACTION_CALL, u)
+                : new Intent(Intent.ACTION_DIAL, u);
+        try {
+            startActivity(i);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "تماس انجام نشد", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    // ---------------------------------------------------------------- نوشتن
+
+    private void showCompose(String to, String body) {
+        mode = M_COMPOSE;
+        composeTo = to == null ? "" : to;
+        composeBody = body == null ? "" : body;
+        content.removeAllViews();
+        LinearLayout box = vbox();
+        box.setPadding(dp(12), dp(10), dp(12), dp(8));
+        LinearLayout head = hrow();
+        head.addView(pill("←", SURF, TXT, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showList();
+            }
+        }), wrap());
+        head.addView(text("پیامک جدید", 18, PRI), weight());
+        box.addView(head);
+
+        final EditText toField = field("شماره گیرنده", InputType.TYPE_CLASS_PHONE, false);
+        toField.setText(composeTo);
+        box.addView(toField, margin(10));
+        box.addView(pill("👤 انتخاب از مخاطبین", SURF, TXT, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                pickTarget = toField;
+                Intent i = new Intent(Intent.ACTION_PICK, ContactsContract.Contacts.CONTENT_URI);
+                i.setType(ContactsContract.Contacts.CONTENT_TYPE);
+                try {
+                    startActivityForResult(i, REQ_PICK);
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "برنامه‌ی مخاطبین پیدا نشد", Toast.LENGTH_SHORT).show();
+                }
+            }
+        }), margin(6));
+        final EditText bodyField = field("متن پیامک", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, true);
+        bodyField.setMinLines(4);
+        bodyField.setGravity(Gravity.TOP | Gravity.START);
+        bodyField.setText(composeBody);
+        box.addView(bodyField, margin(10));
+        box.addView(pill("ارسال", PRI, BG, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String to2 = toField.getText().toString().trim();
+                String text = bodyField.getText().toString().trim();
+                if (to2.isEmpty() || text.isEmpty()) {
+                    Toast.makeText(MainActivity.this, "شماره و متن را وارد کنید", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                sendSms(to2, text, null);
+            }
+        }), margin(10));
+        ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(BG);
+        sv.addView(box);
+        content.addView(sv);
+    }
+
+    @Override
+    protected void onActivityResult(int rc, int res, Intent data) {
+        super.onActivityResult(rc, res, data);
+        if (rc == REQ_ROLE) {
+            refresh();
+            return;
+        }
+        if (rc != REQ_PICK || res != RESULT_OK || data == null || data.getData() == null || pickTarget == null) return;
+        String id = null;
+        Cursor cur = null;
+        try {
+            cur = getContentResolver().query(data.getData(), new String[]{ContactsContract.Contacts._ID},
+                    null, null, null);
+            if (cur != null && cur.moveToFirst()) id = cur.getString(0);
+        } catch (Exception ignored) {
+        } finally {
+            if (cur != null) cur.close();
+        }
+        if (id == null) return;
+        final List<String> numbers = new ArrayList<>();
+        Cursor pc = null;
+        try {
+            pc = getContentResolver().query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                    new String[]{ContactsContract.CommonDataKinds.Phone.NUMBER},
+                    ContactsContract.CommonDataKinds.Phone.CONTACT_ID + "=?", new String[]{id}, null);
+            while (pc != null && pc.moveToNext()) {
+                String n = pc.getString(0);
+                if (n != null && !n.trim().isEmpty() && !numbers.contains(n.trim())) numbers.add(n.trim());
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (pc != null) pc.close();
+        }
+        if (numbers.isEmpty()) {
+            Toast.makeText(this, "این مخاطب شماره ندارد", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (numbers.size() == 1) {
+            pickTarget.setText(numbers.get(0));
+            return;
+        }
+        final EditText target = pickTarget;
+        final String[] items = numbers.toArray(new String[0]);
+        new AlertDialog.Builder(this).setTitle("کدام شماره؟")
+                .setItems(items, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        target.setText(items[w]);
+                    }
+                }).setNegativeButton("انصراف", null).show();
+    }
+
+    // ---------------------------------------------------------------- مسدودها
+
+    private void showBlocked() {
+        mode = M_BLOCKED;
+        showLoading();
+        loadThen(new Runnable() {
+            @Override
+            public void run() {
+                buildBlocked();
+            }
+        });
+    }
+
+    private void buildBlocked() {
+        content.removeAllViews();
+        LinearLayout box = vbox();
+        box.setPadding(dp(12), dp(10), dp(12), dp(8));
+        LinearLayout head = hrow();
+        head.addView(pill("←", SURF, TXT, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showList();
+            }
+        }), wrap());
+        head.addView(text("مسدودها", 18, ACC), weight());
+        box.addView(head);
+        if (blocked.isEmpty()) {
+            box.addView(text("فرستنده‌ی مسدودی وجود ندارد.", 14, TXT2), margin(12));
+        }
+        // نمایش نام یا شماره‌ی ذخیره‌شده‌ی هر مسدود
+        HashMap<String, String> shown = SmsRepo.blockedNames(this);
+        for (final String k : blocked) {
+            String addr = shown.containsKey(k) ? shown.get(k) : k;
+            LinearLayout row = hrow();
+            row.setPadding(dp(12), dp(8), dp(12), dp(8));
+            row.setBackground(round(SURF));
+            row.addView(text(labelOf(k, addr), 14, TXT), weight());
+            row.addView(pill("رفع مسدودی", PRI, BG, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    SmsRepo.setBlocked(MainActivity.this, k, false);
+                    showBlocked();
+                }
+            }), wrap());
+            box.addView(row, margin(8));
+        }
+        ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(BG);
+        sv.addView(box);
+        content.addView(sv);
+    }
+
+    // ---------------------------------------------------------------- ساخت نماها
+
+    private int dp(int v) {
+        return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    private LinearLayout vbox() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        return l;
+    }
+
+    private LinearLayout hrow() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.HORIZONTAL);
+        l.setGravity(Gravity.CENTER_VERTICAL);
+        return l;
+    }
+
+    private TextView text(String s, int sp, int color) {
+        TextView t = new TextView(this);
+        t.setText(s == null ? "" : s);
+        t.setTextSize(sp);
+        t.setTextColor(color);
+        return t;
+    }
+
+    private TextView pill(String s, int bg, int fg, View.OnClickListener l) {
+        TextView t = text(s, 13, fg);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(12), dp(7), dp(12), dp(7));
+        t.setBackground(round(bg));
+        t.setOnClickListener(l);
+        return t;
+    }
+
+    private EditText field(String hint, int type, boolean multi) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setInputType(type);
+        e.setTextColor(TXT);
+        e.setHintTextColor(TXT2);
+        e.setBackground(round(SURF));
+        e.setPadding(dp(12), dp(10), dp(12), dp(10));
+        if (!multi) e.setSingleLine(true);
+        return e;
+    }
+
+    private GradientDrawable round(int color) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(14));
+        return g;
+    }
+
+    private LinearLayout.LayoutParams margin(int topDp) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(MATCH, LinearLayout.LayoutParams.WRAP_CONTENT);
+        p.setMargins(0, dp(topDp), 0, 0);
+        return p;
+    }
+
+    private LinearLayout.LayoutParams wrap() {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        p.setMargins(dp(3), 0, dp(3), 0);
+        return p;
+    }
+
+    private LinearLayout.LayoutParams weight() {
+        return new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+    }
+
+    private static final int MATCH = LinearLayout.LayoutParams.MATCH_PARENT;
+}
