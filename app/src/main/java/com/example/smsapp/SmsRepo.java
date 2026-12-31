@@ -180,18 +180,17 @@ public final class SmsRepo {
         return out;
     }
 
-    /** علامت خوانده‌شده برای پیام‌های دریافتی یک گفتگو */
+    /** علامت خوانده‌شده برای پیام‌های دریافتی یک گفتگو (یک دستور، بدون خواندن همه‌ی پیام‌ها) */
     public static void markRead(Context c, String k) {
         try {
             ContentValues v = new ContentValues();
             v.put(Telephony.Sms.READ, 1);
             v.put(Telephony.Sms.SEEN, 1);
-            for (Msg m : recent(c)) {
-                if (!m.read && !m.sent && k.equals(key(m.address))) {
-                    c.getContentResolver().update(Telephony.Sms.CONTENT_URI, v, "_id = ?",
-                            new String[]{String.valueOf(m.id)});
-                }
-            }
+            boolean digits = k.matches("[0-9]+");
+            String where = (digits ? "address LIKE ?" : "LOWER(address) = ?")
+                    + " AND read = 0 AND type = " + Telephony.Sms.MESSAGE_TYPE_INBOX;
+            String arg = digits ? "%" + k : k;
+            c.getContentResolver().update(Telephony.Sms.CONTENT_URI, v, where, new String[]{arg});
         } catch (Exception ignored) {
         }
     }

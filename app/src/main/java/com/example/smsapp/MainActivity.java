@@ -48,14 +48,23 @@ import java.util.Locale;
 public class MainActivity extends Activity {
 
     // ---------------------------------------------------------------- تم
-    private static final String[] THEME_NAMES = {"نئون", "تاریک", "روشن", "سبز"};
+    private static final String[] THEME_NAMES = {"نئون", "تاریک", "روشن", "سبز", "امروزی", "تصویری"};
     private static final int[][] THEMES = {
             {0xFF0A0420, 0xFF1E1A33, 0xFF00F0FF, 0xFFEFFBFF, 0xFF9E9AB5, 0xFFFF2BD6},
             {0xFF121212, 0xFF1E1E1E, 0xFF8AB4F8, 0xFFEEEEEE, 0xFF9AA0A6, 0xFFF28B82},
             {0xFFF5F5F5, 0xFFFFFFFF, 0xFF1A73E8, 0xFF202124, 0xFF5F6368, 0xFFD93025},
-            {0xFF0D1F16, 0xFF1B3324, 0xFF39FF14, 0xFFE8FFE8, 0xFF8FBF9F, 0xFFFFE600}
+            {0xFF0D1F16, 0xFF1B3324, 0xFF39FF14, 0xFFE8FFE8, 0xFF8FBF9F, 0xFFFFE600},
+            {0xFF101418, 0xFF1C232B, 0xFF7FD1B9, 0xFFE6EDF3, 0xFF8B98A5, 0xFFFF8A80},
+            // تصویری: پس‌زمینه عکس است؛ کارت‌ها نیمه‌شفاف‌اند تا متن خوانا بماند
+            {0xFF0B0F1A, 0xB8101826, 0xFF9BE7FF, 0xFFFFFFFF, 0xFFD0D8E0, 0xFFFF8FA3}
     };
+    private static final int PIC_THEME = 5;
+    private static final int REQ_IMG = 87;
+    private boolean picMode = false;
+    private int BGW = 0xFF000000; // رنگ پس‌زمینه‌ی فهرست‌ها (در حالت تصویری شفاف)
     private int BG, SURF, PRI, TXT, TXT2, ACC;
+    private static final java.util.regex.Pattern LINK_HINT =
+            java.util.regex.Pattern.compile("http|www\\.|@|[0-9]{7,}");
 
     // ---------------------------------------------------------------- حالت صفحه
     private static final int M_LIST = 0, M_THREAD = 1, M_COMPOSE = 2, M_BLOCKED = 3;
@@ -74,6 +83,7 @@ public class MainActivity extends Activity {
     private HashSet<String> blocked = new HashSet<>();
     private HashMap<String, String> names = new HashMap<>();
     private String listQuery = "";
+    private boolean dirty = true; // داده‌ها باید از گوشی خوانده شوند؟
 
     // ---------------------------------------------------------------- چرخه‌ی برنامه
 
@@ -85,8 +95,9 @@ public class MainActivity extends Activity {
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
         content = new FrameLayout(this);
-        content.setBackgroundColor(BG);
+        content.setBackgroundColor(BGW);
         setContentView(content);
+        applyPicture();
         requestNeededPermissions();
         if (!handleIntent(getIntent())) showList();
     }
@@ -95,12 +106,14 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
         setIntent(i);
+        dirty = true;
         if (!handleIntent(i)) refresh();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        dirty = true;
         refresh();
     }
 
@@ -143,12 +156,83 @@ public class MainActivity extends Activity {
         int idx = getSharedPreferences("sms_theme", MODE_PRIVATE).getInt("theme", 0);
         if (idx < 0 || idx >= THEMES.length) idx = 0;
         int[] c = THEMES[idx];
+        picMode = idx == PIC_THEME;
         BG = c[0];
+        BGW = picMode ? 0x00000000 : c[0];
         SURF = c[1];
         PRI = c[2];
         TXT = c[3];
         TXT2 = c[4];
         ACC = c[5];
+    }
+
+    /** عکس پس‌زمینه: عکس انتخابی کاربر (اگر باشد) یا عکس آماده‌ی برنامه؛ در پس‌زمینه بارگذاری می‌شود */
+    private void applyPicture() {
+        if (!picMode) {
+            content.setBackground(null);
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final android.graphics.Bitmap bmp = loadPicture();
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (bmp != null && picMode) {
+                            content.setBackground(new android.graphics.drawable.BitmapDrawable(getResources(), bmp));
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private android.graphics.Bitmap loadPicture() {
+        try {
+            java.io.File f = new java.io.File(getFilesDir(), "bg.jpg");
+            android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+            o.inSampleSize = 1;
+            if (f.exists()) return android.graphics.BitmapFactory.decodeFile(f.getAbsolutePath(), o);
+            return android.graphics.BitmapFactory.decodeResource(getResources(), R.drawable.bg_pic, o);
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    /** انتخاب عکس از گالری؛ عکس کوچک‌شده در فضای برنامه ذخیره و تم تصویری فعال می‌شود */
+    private void pickPicture() {
+        Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+        i.setType("image/*");
+        try {
+            startActivityForResult(i, REQ_IMG);
+        } catch (Exception e) {
+            Toast.makeText(this, "گالری پیدا نشد", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void saveChosenPicture(Uri uri) {
+        java.io.InputStream in = null;
+        java.io.FileOutputStream out = null;
+        try {
+            in = getContentResolver().openInputStream(uri);
+            android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+            o.inSampleSize = 2;
+            android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeStream(in, null, o);
+            if (bmp == null) return;
+            out = new java.io.FileOutputStream(new java.io.File(getFilesDir(), "bg.jpg"));
+            bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, out);
+            getSharedPreferences("sms_theme", MODE_PRIVATE).edit().putInt("theme", PIC_THEME).apply();
+            recreate();
+        } catch (Exception e) {
+            Toast.makeText(this, "عکس خوانده نشد", Toast.LENGTH_SHORT).show();
+        } finally {
+            try {
+                if (in != null) in.close();
+                if (out != null) out.close();
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     private void chooseTheme() {
@@ -210,8 +294,11 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
-    /** داده‌ها را در پس‌زمینه می‌خواند و سپس روی رشته‌ی اصلی `after` را اجرا می‌کند */
     private void loadThen(final Runnable after) {
+        if (!dirty) {
+            after.run();
+            return;
+        }
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -222,6 +309,7 @@ public class MainActivity extends Activity {
                 } catch (Throwable e) {
                     // با خطا هم صفحه باز می‌شود
                 }
+                dirty = false;
                 runOnUiThread(after);
             }
         }).start();
@@ -238,7 +326,7 @@ public class MainActivity extends Activity {
     private void showList() {
         mode = M_LIST;
         threadKey = null;
-        showLoading();
+        if (dirty) showLoading();
         loadThen(new Runnable() {
             @Override
             public void run() {
@@ -254,6 +342,12 @@ public class MainActivity extends Activity {
 
         LinearLayout head = hrow();
         head.addView(text("پیامک‌ها", 20, PRI), weight());
+        head.addView(pill("🖼", SURF, TXT, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                pickPicture();
+            }
+        }), wrap());
         head.addView(pill("🎨", SURF, TXT, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -295,7 +389,7 @@ public class MainActivity extends Activity {
         final ListView lv = new ListView(this);
         lv.setDividerHeight(dp(6));
         lv.setDivider(null);
-        lv.setBackgroundColor(BG);
+        lv.setBackgroundColor(BGW);
         final ConvAdapter adapter = new ConvAdapter(convs, all);
         adapter.filter(listQuery);
         lv.setAdapter(adapter);
@@ -379,19 +473,28 @@ public class MainActivity extends Activity {
         mode = M_THREAD;
         threadKey = key;
         threadAddress = address;
-        showLoading();
-        new Thread(new Runnable() {
+        boolean hadUnread = false;
+        for (SmsRepo.Msg m : all) {
+            if (!m.sent && !m.read && key.equals(SmsRepo.key(m.address))) {
+                m.read = true;
+                hadUnread = true;
+            }
+        }
+        if (hadUnread) {
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    SmsRepo.markRead(MainActivity.this, key);
+                }
+            }).start();
+        }
+        if (dirty) showLoading();
+        loadThen(new Runnable() {
             @Override
             public void run() {
-                SmsRepo.markRead(MainActivity.this, key);
-                loadThen(new Runnable() {
-                    @Override
-                    public void run() {
-                        buildThread(key);
-                    }
-                });
+                buildThread(key);
             }
-        }).start();
+        });
     }
 
     private void buildThread(final String key) {
@@ -455,7 +558,7 @@ public class MainActivity extends Activity {
         final ListView lv = new ListView(this);
         lv.setDivider(null);
         lv.setDividerHeight(dp(6));
-        lv.setBackgroundColor(BG);
+        lv.setBackgroundColor(BGW);
         lv.setAdapter(adapter);
         lv.setStackFromBottom(true);
         lv.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
@@ -522,8 +625,10 @@ public class MainActivity extends Activity {
             TextView body = text(m.body, 15, m.sent ? BG : TXT);
             body.setTextIsSelectable(true);
             body.setLinkTextColor(PRI);
-            Linkify.addLinks(body, Linkify.WEB_URLS | Linkify.PHONE_NUMBERS | Linkify.EMAIL_ADDRESSES);
-            body.setMovementMethod(LinkMovementMethod.getInstance());
+            if (LINK_HINT.matcher(m.body).find()) {
+                Linkify.addLinks(body, Linkify.WEB_URLS | Linkify.PHONE_NUMBERS | Linkify.EMAIL_ADDRESSES);
+                body.setMovementMethod(LinkMovementMethod.getInstance());
+            }
             row.addView(body);
             row.addView(text(JalaliUtil.dateTime(m.date), 10, m.sent ? BG : TXT2));
             return row;
@@ -630,6 +735,7 @@ public class MainActivity extends Activity {
             SmsManager sms = SmsManager.getDefault();
             sms.sendMultipartTextMessage(to, null, sms.divideMessage(body), null, null);
             SmsRepo.insert(this, to, body, System.currentTimeMillis(), true);
+            dirty = true;
             Toast.makeText(this, "ارسال شد", Toast.LENGTH_SHORT).show();
             if (key != null) showThread(key, to);
             else showList();
@@ -661,6 +767,7 @@ public class MainActivity extends Activity {
     private void sendToMany(final List<String> recipients, final String body) {
         int ok = 0;
         int failed = 0;
+        dirty = true;
         SmsManager sms = SmsManager.getDefault();
         for (String to : recipients) {
             try {
@@ -743,7 +850,7 @@ public class MainActivity extends Activity {
             }
         }), margin(10));
         ScrollView sv = new ScrollView(this);
-        sv.setBackgroundColor(BG);
+        sv.setBackgroundColor(BGW);
         sv.addView(box);
         content.addView(sv);
     }
@@ -751,6 +858,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int rc, int res, Intent data) {
         super.onActivityResult(rc, res, data);
+        if (rc == REQ_IMG) {
+            if (res == RESULT_OK && data != null && data.getData() != null) saveChosenPicture(data.getData());
+            return;
+        }
         if (rc == REQ_ROLE) {
             refresh();
             return;
@@ -847,7 +958,7 @@ public class MainActivity extends Activity {
             box.addView(row, margin(8));
         }
         ScrollView sv = new ScrollView(this);
-        sv.setBackgroundColor(BG);
+        sv.setBackgroundColor(BGW);
         sv.addView(box);
         content.addView(sv);
     }
